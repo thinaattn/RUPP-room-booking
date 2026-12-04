@@ -2,4 +2,6 @@
 __pycache__/
 *.pyc
 .env
-.streamlit/secrets.toml.venv/ 
+.streamlit/secrets.toml.venv/
+#sqlite database 
+rupp_space.db

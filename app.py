@@ -1,6 +1,10 @@
 import streamlit as st
 import pandas as pd
 from datetime import datetime, date, time
+from database import (
+    load_bookings_from_db,
+    save_bookings_to_db
+)
 
 # ---------------------------------------------------------
 # PAGE SETTINGS
@@ -51,11 +55,11 @@ ROOMS = [
 
 # ---------------------------------------------------------
 # SESSION STATE
-# Bookings are stored during the current app session.
-# They will reset when the app session restarts.
+# LOAD BOOKINGS FROM SQLITE DATABASE
 # ---------------------------------------------------------
 if "bookings" not in st.session_state:
-    st.session_state["bookings"] = []
+    st.session_state["bookings"] = load_bookings_from_db()
+
 
 # ---------------------------------------------------------
 # HELPER FUNCTIONS heelp
@@ -249,6 +253,7 @@ def display_booking_card(booking):
                             booking["Date"] = new_date
                             booking["Start Time"] = new_start
                             booking["End Time"] = new_end
+                            save_bookings_to_db(st.session_state["bookings"])
 
                             st.session_state["pending_reschedule"] = None
                             st.session_state["booking_message"] = "Reservation successfully rescheduled!"
@@ -267,6 +272,7 @@ def display_booking_card(booking):
                             use_container_width=True
                         ):
                             booking["Status"] = "Cancelled"
+                            save_bookings_to_db(st.session_state["bookings"])
                             st.session_state["pending_cancel"] = None
                             st.session_state["booking_message"] = "Reservation successfully cancelled."
                             st.rerun()
@@ -310,13 +316,11 @@ def is_room_occupied(room_name):
 
     return False
 
-
-
 # ---------------------------------------------------------
 # SIDEBAR NAVIGATION
 # ---------------------------------------------------------
-# SIDEBAR NAVIGATION
 with st.sidebar:
+
     st.header(":material/eco: RUPP Space")
     st.caption("University room booking system")
 
@@ -325,11 +329,18 @@ with st.sidebar:
 
     selected_page = st.radio(
         "MENU",
-        ["Home", "Book a Room", "My Bookings",
-         "Room Directory", "About"],
+        [
+            "Home",
+            "Dashboard",
+            "Book a Room",
+            "My Bookings",
+            "Room Directory",
+            "About"
+        ],
         label_visibility="collapsed",
         format_func=lambda page: {
             "Home": ":material/home: Home",
+            "Dashboard": ":material/dashboard: Dashboard",
             "Book a Room": ":material/calendar_add_on: Book a Room",
             "My Bookings": ":material/bookmark: My Bookings",
             "Room Directory": ":material/search: Room Directory",
@@ -420,9 +431,323 @@ if selected_page == "Home":
     )
 
     st.info(
-        "Note: This is a classroom prototype. Booking records are stored "
-        "temporarily in the current Streamlit session."
+    "RUPP Space stores booking records in an SQLite database. "
+    "The Dashboard displays today's booking activities, "
+    "while historical records remain available for export and future analytics."
     )
+
+
+# ---------------------------------------------------------
+# DASHBOARD PAGE
+# ---------------------------------------------------------
+elif selected_page == "Dashboard":
+
+    st.title("Dashboard")
+    st.write(
+        "Monitor today's university room reservations "
+        "and booking activities."
+    )
+
+    today = date.today()
+
+    # -----------------------------------------------------
+    # TODAY'S BOOKINGS
+    # -----------------------------------------------------
+
+    today_bookings = [
+        booking
+        for booking in st.session_state["bookings"]
+        if booking["Date"] == today
+    ]
+
+    confirmed_today = [
+        booking
+        for booking in today_bookings
+        if booking["Status"] == "Booked"
+    ]
+
+    cancelled_today = [
+        booking
+        for booking in today_bookings
+        if booking["Status"] == "Cancelled"
+    ]
+
+    now = datetime.now()
+
+    ongoing = [
+        booking
+        for booking in confirmed_today
+        if datetime.combine(
+            booking["Date"], booking["Start Time"]
+        ) <= now < datetime.combine(
+            booking["Date"], booking["End Time"]
+        )
+    ]
+
+    completed = [
+        booking
+        for booking in confirmed_today
+        if datetime.combine(
+            booking["Date"], booking["End Time"]
+        ) <= now
+    ]
+
+    upcoming = [
+        booking
+        for booking in confirmed_today
+        if datetime.combine(
+            booking["Date"], booking["Start Time"]
+        ) > now
+    ]
+
+    occupied_rooms = sum(
+        1 for room in ROOMS
+        if is_room_occupied(room["Room"])
+    )
+
+    available_rooms = len(ROOMS) - occupied_rooms
+
+    # -----------------------------------------------------
+    # DAILY OVERVIEW
+    # -----------------------------------------------------
+
+    st.subheader("Today's Overview")
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    with col1:
+        st.metric(
+            "Total Rooms",
+            len(ROOMS)
+        )
+
+    with col2:
+        st.metric(
+            "Today's Bookings",
+            len(today_bookings)
+        )
+
+    with col3:
+        st.metric(
+            "Ongoing",
+            len(ongoing)
+        )
+
+    with col4:
+        st.metric(
+            "Available Now",
+            available_rooms
+        )
+
+    st.divider()
+
+    # -----------------------------------------------------
+    # TODAY'S BOOKING BOARD
+    # -----------------------------------------------------
+
+    st.subheader("Today's Booking Board")
+
+    st.caption(
+        today.strftime("%A, %d %B %Y")
+    )
+
+    if today_bookings:
+
+        board_df = pd.DataFrame(today_bookings)
+
+        board_df = board_df.sort_values(
+            by="Start Time"
+        )
+
+        board_df["Start Time"] = board_df[
+            "Start Time"
+        ].apply(lambda x: x.strftime("%H:%M"))
+
+        board_df["End Time"] = board_df[
+            "End Time"
+        ].apply(lambda x: x.strftime("%H:%M"))
+
+        st.dataframe(
+            board_df[
+                [
+                    "Booking ID",
+                    "Student Name",
+                    "Room",
+                    "Start Time",
+                    "End Time",
+                    "People",
+                    "Purpose",
+                    "Status"
+                ]
+            ],
+            use_container_width=True,
+            hide_index=True
+        )
+
+        # Booking status overview
+
+        st.subheader("Booking Status")
+
+        col1, col2, col3, col4 = st.columns(4)
+
+        col1.metric("Upcoming", len(upcoming))
+        col2.metric("Ongoing", len(ongoing))
+        col3.metric("Completed", len(completed))
+        col4.metric("Cancelled", len(cancelled_today))
+
+    else:
+
+        st.info(
+            "There are no bookings scheduled for today."
+        )
+
+    st.divider()
+
+    # -----------------------------------------------------
+    # TODAY'S BUSY HOUR ANALYTICS
+    # -----------------------------------------------------
+
+    st.subheader("Today's Busy Hours")
+
+    st.caption(
+        "Hourly booking activity based on confirmed reservations."
+    )
+
+    hourly_data = []
+
+    for hour in range(24):
+
+        hour_start = datetime.combine(
+            today,
+            time(hour, 0)
+        )
+
+        hour_end = datetime.combine(
+            today,
+            time(hour + 1, 0)
+        ) if hour < 23 else datetime.combine(
+            today,
+            time(23, 59, 59)
+        )
+
+        booking_count = 0
+
+        for booking in confirmed_today:
+
+            booking_start = datetime.combine(
+                booking["Date"],
+                booking["Start Time"]
+            )
+
+            booking_end = datetime.combine(
+                booking["Date"],
+                booking["End Time"]
+            )
+
+            # Count bookings overlapping this hour
+
+            if (
+                booking_start < hour_end
+                and booking_end > hour_start
+            ):
+                booking_count += 1
+
+        hourly_data.append({
+            "Hour": f"{hour:02d}:00",
+            "Bookings": booking_count
+        })
+
+    hourly_df = pd.DataFrame(hourly_data)
+
+    if hourly_df["Bookings"].max() > 0:
+
+        busiest_hour = hourly_df.loc[
+            hourly_df["Bookings"].idxmax()
+        ]
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+            st.metric(
+                "Busiest Hour",
+                busiest_hour["Hour"]
+            )
+
+        with col2:
+            st.metric(
+                "Peak Bookings",
+                int(busiest_hour["Bookings"])
+            )
+
+        st.bar_chart(
+            hourly_df.set_index("Hour"),
+            use_container_width=True
+        )
+
+    else:
+
+        st.info(
+            "No confirmed bookings available for today's analysis."
+        )
+
+    st.divider()
+
+    # -----------------------------------------------------
+    # EXPORT BOOKING DATA
+    # -----------------------------------------------------
+
+    st.subheader("Export Booking Data")
+
+    st.write(
+        "Download booking records as CSV files."
+    )
+
+    export_option = st.radio(
+        "Choose export data",
+        [
+            "Today's Bookings",
+            "All Stored Bookings"
+        ],
+        horizontal=True
+    )
+
+    if export_option == "Today's Bookings":
+
+        export_df = pd.DataFrame(today_bookings)
+
+        filename = (
+            f"rupp_bookings_{today.isoformat()}.csv"
+        )
+
+    else:
+
+        export_df = pd.DataFrame(
+            st.session_state["bookings"]
+        )
+
+        filename = "rupp_all_bookings.csv"
+
+    if not export_df.empty:
+
+        csv_data = export_df.to_csv(
+            index=False
+        ).encode("utf-8-sig")
+
+        st.download_button(
+            label="Download CSV",
+            data=csv_data,
+            file_name=filename,
+            mime="text/csv",
+            type="primary",
+            use_container_width=True
+        )
+
+    else:
+
+        st.info(
+            "There are no records available for export."
+        )
+
 
 # ---------------------------------------------------------
 # BOOK A ROOM PAGE
@@ -575,6 +900,7 @@ elif selected_page == "Book a Room":
             }
 
             st.session_state["bookings"].append(new_booking)
+            save_bookings_to_db(st.session_state["bookings"])
 
             st.success(
                 "Your reservation is confirmed!",
@@ -807,9 +1133,6 @@ elif selected_page == "Room Directory":
 # ---------------------------------------------------------
 # ABOUT PAGE
 # ---------------------------------------------------------
-# ---------------------------------------------------------
-# ABOUT PAGE
-# ---------------------------------------------------------
 else:
     st.title("About RUPP Space")
     st.write("Making university spaces easier to discover and reserve.")
@@ -847,10 +1170,10 @@ else:
     st.write("**Technology:** Python, Streamlit and Pandas")
 
     st.info(
-        "RUPP Space is a prototype, not an official university "
-        "booking service. Room information is sample data, and reservations "
-        "are stored temporarily during the current session.",
-        icon=":material/info:"
+    "RUPP Space is a prototype, not an official university "
+    "booking service. Room information is sample data, and "
+    "booking records are stored in an SQLite database.",
+    icon=":material/info:"
     )
 
     st.caption("RUPP Space · Web Application Development · 2026")
